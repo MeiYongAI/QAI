@@ -18,28 +18,33 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
 import android.widget.RelativeLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.WindowInsetsControllerCompat
 import io.github.meiyongai.qai.R
-import io.github.meiyongai.qai.llm.config.LlmConfig
-import io.github.meiyongai.qai.llm.memory.SessionMemory
-import io.github.meiyongai.qai.llm.memory.SessionMemoryManager
-import io.github.meiyongai.qai.llm.memory.SessionMemorySummaryItem
-import io.github.meiyongai.qai.llm.model.Role
-import io.github.meiyongai.qai.llm.net.OpenAICompatClient
-import io.github.meiyongai.qai.llm.preset.PresetRegistry
+import io.github.meiyongai.qai.data.settings.SettingsRepository
+import io.github.meiyongai.qai.data.settings.ApiKeyConfig
+import io.github.meiyongai.qai.data.memory.SessionMemory
+import io.github.meiyongai.qai.data.memory.SessionMemoryManager
+import io.github.meiyongai.qai.data.memory.SessionMemorySummaryItem
+import io.github.meiyongai.qai.data.settings.Role
+import io.github.meiyongai.qai.data.network.ModelCatalog
+import io.github.meiyongai.qai.data.settings.PresetRegistry
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -48,7 +53,10 @@ import kotlinx.coroutines.withContext
 
 class AiSettingsActivity : Activity() {
 
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, error ->
+        android.util.Log.e("QAI", "设置操作失败", error)
+        Toast.makeText(this, "操作失败：${error.message}", Toast.LENGTH_LONG).show()
+    })
     private lateinit var moduleContext: Context
     private var currentPreset: Int = PresetRegistry.DEEPSEEK
 
@@ -96,47 +104,12 @@ class AiSettingsActivity : Activity() {
     private lateinit var tvVisionModelValue: TextView
 
     override fun attachBaseContext(newBase: Context) {
-        val modCtx = try {
-            newBase.createPackageContext(
-                "io.github.meiyongai.qai",
-                Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
-            )
-        } catch (e: Throwable) {
-            newBase
-        }
-        moduleContext = modCtx
+        moduleContext = newBase.createPackageContext("io.github.meiyongai.qai", 0)
         super.attachBaseContext(newBase)
     }
 
-    override fun getResources(): Resources {
-        val moduleRes = if (::moduleContext.isInitialized) moduleContext.resources else null
-        val hostRes = runCatching { baseContext?.resources }.getOrNull()
-        if (moduleRes == null) return hostRes ?: super.getResources()
-        if (hostRes == null) return moduleRes
-
-        return object : Resources(moduleRes.assets, moduleRes.displayMetrics, moduleRes.configuration) {
-            override fun getText(id: Int): CharSequence {
-                return runCatching { moduleRes.getText(id) }.getOrElse { hostRes.getText(id) }
-            }
-
-            override fun getString(id: Int): String {
-                return runCatching { moduleRes.getString(id) }.getOrElse { hostRes.getString(id) }
-            }
-
-            override fun getDrawableForDensity(id: Int, density: Int, theme: Theme?): android.graphics.drawable.Drawable? {
-                return runCatching { moduleRes.getDrawableForDensity(id, density, theme) }
-                    .getOrElse { hostRes.getDrawableForDensity(id, density, theme) }
-            }
-
-            override fun getValueForDensity(id: Int, density: Int, outValue: android.util.TypedValue?, resolveRefs: Boolean) {
-                try {
-                    moduleRes.getValueForDensity(id, density, outValue, resolveRefs)
-                } catch (e: NotFoundException) {
-                    hostRes.getValueForDensity(id, density, outValue, resolveRefs)
-                }
-            }
-        }
-    }
+    override fun getResources(): Resources =
+        if (::moduleContext.isInitialized) moduleContext.resources else super.getResources()
 
     override fun getClassLoader(): ClassLoader {
         return AiSettingsActivity::class.java.classLoader ?: super.getClassLoader()
@@ -151,10 +124,18 @@ class AiSettingsActivity : Activity() {
         rootView = inflater.inflate(R.layout.activity_ai_settings, null)
         setContentView(rootView)
 
-        currentPreset = LlmConfig.getSelectedPreset(this)
         bindViews(rootView)
         applyTheme(isNightMode())
-        loadData()
+        try {
+            currentPreset = SettingsRepository.getSelectedPreset(this)
+            loadData()
+        } catch (error: Exception) {
+            val dialog = createThemedDialogBuilder().setTitle("QAI 配置读取失败")
+                .setMessage(error.message)
+                .setPositiveButton("关闭") { _, _ -> finish() }
+                .setOnCancelListener { finish() }.create()
+            showAndStylizeDialog(dialog)
+        }
     }
 
     override fun onDestroy() {
@@ -162,107 +143,20 @@ class AiSettingsActivity : Activity() {
         scope.cancel()
     }
 
-    /**
-     * 判断当前宿主 QQ 或系统环境是否处于深色/夜间模式
-     *
-     * 优先通过反射读取宿主 QQ 的 ThemeUtil 当前主题 ID（1103 或 2920 为夜间主题），
-     * 若在独立运行模式或反射类不存在时，回退到系统的 Configuration.UI_MODE_NIGHT 检查。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Boolean: 若当前处于夜间/深色模式返回 true，否则返回 false。
-     *
-     * Callers:
-     *     - `AiSettingsActivity:onCreate`
-     */
     private fun isNightMode(): Boolean {
-        try {
-            val themeUtil = classLoader.loadClass("com.tencent.mobileqq.theme.ThemeUtil")
-            val method = themeUtil.getDeclaredMethod("getUserCurrentThemeId", Any::class.java, Class.forName("mqq.app.AppRuntime"))
-            val appRuntime = classLoader.loadClass("com.tencent.common.app.BaseApplicationImpl")
-                .getMethod("getApplication").invoke(null)?.let {
-                    it.javaClass.getMethod("getRuntime").invoke(it)
-                }
-            val themeId = method.invoke(null, this, appRuntime) as? String
-            if (themeId == "1103" || themeId == "2920" || themeId?.contains("dark", true) == true) {
-                return true
-            }
-        } catch (e: Throwable) {
-            android.util.Log.d("AiSettingsActivity", "读取 QQ 原生主题模式失败，回退系统配置检查: ${e.message}")
-        }
         val currentNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return currentNightMode == Configuration.UI_MODE_NIGHT_YES
     }
 
-    /**
-     * 将密度无关像素 (DP) 转换为设备物理像素 (PX)
-     *
-     * Args:
-     *     dp (Int): 待转换的 dp 数值。
-     *
-     * Returns:
-     *     Int: 转换后对应的屏幕实际像素数。
-     *
-     * Callers:
-     *     - `AiSettingsActivity:applyTheme`
-     *     - `AiSettingsActivity:showBaseUrlDialog`
-     *     - `AiSettingsActivity:showApiKeyDialog`
-     */
     private fun dp(dp: Int): Int {
         return (dp * resources.displayMetrics.density).toInt()
     }
 
-    /**
-     * 应用页面主题配色，严格对齐 QQ 原生 QUI 设计规范
-     *
-     * 依据 QQNT 官方设计语言设置页面底色、顶栏、卡片背景圆角、分割线、
-     * 主次文本灰阶与透明度、系统状态栏/导航栏沉浸式图标样式，
-     * 以及 Switch 胶囊开关与 SeekBar 控件的 QQ 标志性科技蓝主题色。
-     *
-     * Args:
-     *     isNight (Boolean): 是否处于深色/夜间模式。
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:onCreate`
-     */
-    /**
-     * 获取当前系统状态栏高度物理像素值。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Int: 状态栏像素高度，若获取失败则回退默认 24dp 像素值。
-     *
-     * Callers:
-     *     - `AiSettingsActivity:applyTheme`
-     */
     private fun getStatusBarHeight(): Int {
         val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else dp(24)
     }
 
-    /**
-     * 应用页面主题配色，严格对齐 QQ 原生 QUI 设计规范
-     *
-     * 依据 QQNT 官方设计语言设置页面底色、顶栏、卡片背景圆角、分割线、
-     * 主次文本灰阶与透明度、系统状态栏/导航栏沉浸式图标样式，
-     * 以及 Switch 胶囊开关与 SeekBar 控件的 QQ 标志性科技蓝主题色。
-     *
-     * Args:
-     *     isNight (Boolean): 是否处于深色/夜间模式。
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:onCreate`
-     */
     private fun applyTheme(isNight: Boolean) {
         // QUI 规范色彩体系：告别纯黑，采用柔和沉浸的深灰与通透浅色
         val colorPageBg = if (isNight) Color.parseColor("#191919") else Color.parseColor("#F5F6F8")
@@ -454,22 +348,6 @@ class AiSettingsActivity : Activity() {
         sbContextCount.splitTrack = false
     }
 
-    /**
-     * 绑定界面所有视图组件及其交互事件
-     *
-     * 包括顶栏返回、服务商选择、接口地址、密钥、模型、推理等级、温度 SeekBar、
-     * 角色选择、上下文条数调节与精准输入、各项消息排除 Switch 开关、引用发送开关、
-     * 会话长期记忆开关、智能上下文压缩开关、压缩参数配置及记忆数据管理。
-     *
-     * Args:
-     *     root (View): 设置页面的根视图。
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:onCreate`
-     */
     private fun bindViews(root: View) {
         tvTitle = root.findViewById(R.id.tvTitle)
         btnClose = root.findViewById(R.id.btnClose)
@@ -504,13 +382,13 @@ class AiSettingsActivity : Activity() {
                 val temp = progress / 10.0f
                 tvTempValue.text = String.format(Locale.US, "%.1f", temp)
                 if (fromUser) {
-                    LlmConfig.setTemperature(this@AiSettingsActivity, temp)
+                    SettingsRepository.setTemperature(this@AiSettingsActivity, temp)
                 }
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 val temp = (seekBar?.progress ?: 7) / 10.0f
-                LlmConfig.setTemperature(this@AiSettingsActivity, temp)
+                SettingsRepository.setTemperature(this@AiSettingsActivity, temp)
             }
         })
 
@@ -519,13 +397,13 @@ class AiSettingsActivity : Activity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 tvContextCountValue.text = if (progress == 0) "已关闭" else "$progress 条"
                 if (fromUser) {
-                    LlmConfig.setContextCount(this@AiSettingsActivity, progress)
+                    SettingsRepository.setContextCount(this@AiSettingsActivity, progress)
                 }
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                val progress = seekBar?.progress ?: LlmConfig.DEFAULT_CONTEXT_COUNT
-                LlmConfig.setContextCount(this@AiSettingsActivity, progress)
+                val progress = seekBar?.progress ?: SettingsRepository.DEFAULT_CONTEXT_COUNT
+                SettingsRepository.setContextCount(this@AiSettingsActivity, progress)
             }
         })
 
@@ -539,28 +417,28 @@ class AiSettingsActivity : Activity() {
 
         // 排除项开关事件绑定
         switchExcludeImage.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setExcludeImage(this, isChecked)
+            SettingsRepository.setExcludeImage(this, isChecked)
         }
         root.findViewById<View>(R.id.itemExcludeImage).setOnClickListener {
             switchExcludeImage.toggle()
         }
 
         switchExcludeEmoji.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setExcludeEmoji(this, isChecked)
+            SettingsRepository.setExcludeEmoji(this, isChecked)
         }
         root.findViewById<View>(R.id.itemExcludeEmoji).setOnClickListener {
             switchExcludeEmoji.toggle()
         }
 
         switchExcludeCard.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setExcludeCard(this, isChecked)
+            SettingsRepository.setExcludeCard(this, isChecked)
         }
         root.findViewById<View>(R.id.itemExcludeCard).setOnClickListener {
             switchExcludeCard.toggle()
         }
 
         switchExcludeVoice.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setExcludeVoice(this, isChecked)
+            SettingsRepository.setExcludeVoice(this, isChecked)
         }
         root.findViewById<View>(R.id.itemExcludeVoice).setOnClickListener {
             switchExcludeVoice.toggle()
@@ -604,7 +482,7 @@ class AiSettingsActivity : Activity() {
         // 引用发送开关
         switchQuoteOnSend = root.findViewById(R.id.switchQuoteOnSend)
         switchQuoteOnSend.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setQuoteOnSend(this, isChecked)
+            SettingsRepository.setQuoteOnSend(this, isChecked)
         }
         root.findViewById<View>(R.id.itemQuoteOnSend).setOnClickListener {
             switchQuoteOnSend.toggle()
@@ -613,7 +491,7 @@ class AiSettingsActivity : Activity() {
         // 多项候选回复开关
         switchMultiChoice = root.findViewById(R.id.switchMultiChoice)
         switchMultiChoice.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setMultiChoiceEnabled(this, isChecked)
+            SettingsRepository.setMultiChoiceEnabled(this, isChecked)
         }
         root.findViewById<View>(R.id.itemMultiChoice).setOnClickListener {
             switchMultiChoice.toggle()
@@ -622,7 +500,7 @@ class AiSettingsActivity : Activity() {
         // 记忆与压缩组件绑定
         switchSessionMemory = root.findViewById(R.id.switchSessionMemory)
         switchSessionMemory.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setSessionMemoryEnabled(this, isChecked)
+            SettingsRepository.setSessionMemoryEnabled(this, isChecked)
         }
         root.findViewById<View>(R.id.itemSessionMemory).setOnClickListener {
             switchSessionMemory.toggle()
@@ -630,7 +508,7 @@ class AiSettingsActivity : Activity() {
 
         switchContextCompress = root.findViewById(R.id.switchContextCompress)
         switchContextCompress.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setContextCompressEnabled(this, isChecked)
+            SettingsRepository.setContextCompressEnabled(this, isChecked)
         }
         root.findViewById<View>(R.id.itemContextCompress).setOnClickListener {
             switchContextCompress.toggle()
@@ -653,7 +531,7 @@ class AiSettingsActivity : Activity() {
         // 视觉理解（图片反推模型）组件绑定
         switchVisionCaption = root.findViewById(R.id.switchVisionCaption)
         switchVisionCaption.setOnCheckedChangeListener { _, isChecked ->
-            LlmConfig.setVisionCaptionEnabled(this, isChecked)
+            SettingsRepository.setVisionCaptionEnabled(this, isChecked)
         }
         root.findViewById<View>(R.id.itemVisionCaption).setOnClickListener {
             switchVisionCaption.toggle()
@@ -675,81 +553,59 @@ class AiSettingsActivity : Activity() {
         }
     }
 
-    /**
-     * 从配置存储中加载并刷新当前页面展示的数据
-     *
-     * 读取当前生效的服务商、地址、脱敏密钥、模型名称、推理参数、当前角色、温度、
-     * 上下文消息条数、各项排除标志、引用发送开关状态，以及会话长期记忆与压缩参数。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:onCreate`
-     *     - `AiSettingsActivity:showProviderPicker`
-     *     - `AiSettingsActivity:showBaseUrlDialog`
-     *     - `AiSettingsActivity:showApiKeyDialog`
-     *     - `AiSettingsActivity:showModelPicker`
-     *     - `AiSettingsActivity:showReasoningPicker`
-     *     - `AiSettingsActivity:showRoleSelectorDialog`
-     */
     private fun loadData() {
         val names = resources.getStringArray(R.array.provider_names)
-        tvProviderValue.text = names.getOrNull(currentPreset) ?: "自定义接口"
-        tvBaseUrlValue.text = LlmConfig.getEffectiveBaseUrl(this, currentPreset)
+        val custom = if (currentPreset == PresetRegistry.CUSTOM) SettingsRepository.getCustomEndpoint(this) else null
+        tvProviderValue.text = custom?.let { "自定义 · " + it.name } ?: names.getOrNull(currentPreset) ?: "自定义接口"
+        tvBaseUrlValue.text = SettingsRepository.getEffectiveBaseUrl(this, currentPreset).ifBlank { "未添加自定义接口" }
 
-        val key = LlmConfig.getApiKey(this, currentPreset)
-        tvApiKeyValue.text = if (key.isBlank()) "未配置" else maskApiKey(key)
+        tvApiKeyValue.text = keySummary(SettingsRepository.getApiKeys(this, currentPreset), "未配置")
 
-        val model = LlmConfig.getModel(this, currentPreset)
+        val model = SettingsRepository.getModel(this, currentPreset)
         tvModelValue.text = if (model.isBlank()) "点击选择模型" else model
 
-        val effort = LlmConfig.getReasoningEffort(this)
+        val effort = SettingsRepository.getReasoningEffort(this)
         tvReasoningValue.text = getReasoningTitle(effort)
 
-        val role = LlmConfig.getSelectedRole(this)
+        val role = SettingsRepository.getSelectedRole(this)
         tvRoleValue.text = role.name
 
-        val temp = LlmConfig.getTemperature(this)
+        val temp = SettingsRepository.getTemperature(this)
         tvTempValue.text = String.format(Locale.US, "%.1f", temp)
         sbTemp.progress = (temp * 10).roundToInt().coerceIn(0, 20)
 
-        val contextCount = LlmConfig.getContextCount(this)
+        val contextCount = SettingsRepository.getContextCount(this)
         tvContextCountValue.text = if (contextCount == 0) "已关闭" else "$contextCount 条"
         sbContextCount.progress = contextCount
 
-        switchExcludeImage.isChecked = LlmConfig.isExcludeImage(this)
-        switchExcludeEmoji.isChecked = LlmConfig.isExcludeEmoji(this)
-        switchExcludeCard.isChecked = LlmConfig.isExcludeCard(this)
-        switchExcludeVoice.isChecked = LlmConfig.isExcludeVoice(this)
+        switchExcludeImage.isChecked = SettingsRepository.isExcludeImage(this)
+        switchExcludeEmoji.isChecked = SettingsRepository.isExcludeEmoji(this)
+        switchExcludeCard.isChecked = SettingsRepository.isExcludeCard(this)
+        switchExcludeVoice.isChecked = SettingsRepository.isExcludeVoice(this)
 
-        switchQuoteOnSend.isChecked = LlmConfig.isQuoteOnSend(this)
-        switchMultiChoice.isChecked = LlmConfig.isMultiChoiceEnabled(this)
+        switchQuoteOnSend.isChecked = SettingsRepository.isQuoteOnSend(this)
+        switchMultiChoice.isChecked = SettingsRepository.isMultiChoiceEnabled(this)
 
-        switchSessionMemory.isChecked = LlmConfig.isSessionMemoryEnabled(this)
-        switchContextCompress.isChecked = LlmConfig.isContextCompressEnabled(this)
-        val threshold = LlmConfig.getContextCompressThreshold(this)
+        switchSessionMemory.isChecked = SettingsRepository.isSessionMemoryEnabled(this)
+        switchContextCompress.isChecked = SettingsRepository.isContextCompressEnabled(this)
+        val threshold = SettingsRepository.getContextCompressThreshold(this)
         tvCompressThresholdValue.text = "$threshold 字符"
-        val keepTurns = LlmConfig.getContextCompressKeepTurns(this)
+        val keepTurns = SettingsRepository.getContextCompressKeepTurns(this)
         tvCompressKeepTurnsValue.text = "$keepTurns 轮"
 
-        switchVisionCaption.isChecked = LlmConfig.isVisionCaptionEnabled(this)
-        val vBaseUrl = LlmConfig.getVisionBaseUrl(this)
+        switchVisionCaption.isChecked = SettingsRepository.isVisionCaptionEnabled(this)
+        val vBaseUrl = SettingsRepository.getVisionBaseUrl(this)
         tvVisionBaseUrlValue.text = if (vBaseUrl.isBlank()) "继承主接口地址" else vBaseUrl
-        val vApiKey = LlmConfig.getVisionApiKey(this)
-        tvVisionApiKeyValue.text = if (vApiKey.isBlank()) "继承主接口密钥" else maskApiKey(vApiKey)
-        val vModel = LlmConfig.getVisionModel(this)
+        tvVisionApiKeyValue.text = keySummary(SettingsRepository.getVisionApiKeys(this), "继承主接口密钥")
+        val vModel = SettingsRepository.getVisionModel(this)
         tvVisionModelValue.text = if (vModel.isBlank()) "继承主接口模型" else vModel
     }
 
     private fun getReasoningTitle(effort: Int): String {
         return when (effort) {
-            LlmConfig.REASONING_LOW -> "低"
-            LlmConfig.REASONING_MEDIUM -> "中"
-            LlmConfig.REASONING_HIGH -> "高"
+            SettingsRepository.REASONING_LOW -> "低"
+            SettingsRepository.REASONING_MEDIUM -> "中"
+            SettingsRepository.REASONING_HIGH -> "高"
             else -> "关闭"
         }
     }
@@ -769,7 +625,7 @@ class AiSettingsActivity : Activity() {
         return AlertDialog.Builder(this, themeRes)
     }
 
-    // 格式化 Dialog 窗口底色，确保与卡片背景完全一致
+    // All floating settings dialogs share the owner's system bars and the same card styling.
     private fun showAndStylizeDialog(dialog: AlertDialog) {
         val isNight = isNightMode()
         val cardColor = if (isNight) Color.parseColor("#242424") else Color.parseColor("#FFFFFF")
@@ -780,7 +636,25 @@ class AiSettingsActivity : Activity() {
         }
 
         dialog.show()
-        dialog.window?.setBackgroundDrawable(bgDrawable)
+        val ownerWindow = window
+        dialog.window?.apply {
+            setBackgroundDrawable(bgDrawable)
+            addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+            statusBarColor = ownerWindow.statusBarColor
+            navigationBarColor = ownerWindow.navigationBarColor
+            if (Build.VERSION.SDK_INT >= 28) navigationBarDividerColor = ownerWindow.navigationBarDividerColor
+            if (Build.VERSION.SDK_INT >= 29) {
+                isStatusBarContrastEnforced = false
+                isNavigationBarContrastEnforced = false
+            }
+            val ownerBars = WindowInsetsControllerCompat(ownerWindow, ownerWindow.decorView)
+            WindowInsetsControllerCompat(this, decorView).apply {
+                isAppearanceLightStatusBars = ownerBars.isAppearanceLightStatusBars
+                isAppearanceLightNavigationBars = ownerBars.isAppearanceLightNavigationBars
+            }
+        }
 
         val accentColor = if (isNight) Color.parseColor("#38ACFF") else Color.parseColor("#0099FF")
         val cancelColor = if (isNight) Color.parseColor("#98989F") else Color.parseColor("#8E8E93")
@@ -799,10 +673,11 @@ class AiSettingsActivity : Activity() {
             .setSingleChoiceItems(names, currentPreset, DialogInterface.OnClickListener { d, which ->
                 if (which != currentPreset) {
                     currentPreset = which
-                    LlmConfig.setSelectedPreset(this, currentPreset)
+                    SettingsRepository.setSelectedPreset(this, currentPreset)
                     loadData()
                 }
                 d.dismiss()
+                if (which == PresetRegistry.CUSTOM) showCustomEndpointManager()
             })
             .setNegativeButton("取消", null)
             .create()
@@ -812,7 +687,6 @@ class AiSettingsActivity : Activity() {
 
     // 2. 接口地址修改
     private fun showBaseUrlDialog() {
-        val isNight = isNightMode()
         if (currentPreset != PresetRegistry.CUSTOM) {
             val names = resources.getStringArray(R.array.provider_names)
             val providerName = names.getOrNull(currentPreset) ?: "当前服务商"
@@ -826,80 +700,280 @@ class AiSettingsActivity : Activity() {
             return
         }
 
-        val currentUrl = LlmConfig.getCustomBaseUrl(this)
-        val input = EditText(this).apply {
-            hint = "例如：https://api.openai.com/v1"
-            setText(currentUrl)
-            setSelection(text.length)
-            inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
-            setTextColor(if (isNight) Color.parseColor("#EBEBF5") else Color.parseColor("#1F1F1F"))
-            setHintTextColor(if (isNight) Color.parseColor("#636366") else Color.parseColor("#BCBCC0"))
-            setPadding(48, 36, 48, 36)
-        }
-
-        val dialog = createThemedDialogBuilder()
-            .setTitle("设置自定义接口地址")
-            .setView(input)
-            .setPositiveButton("确定") { _, _ ->
-                val newUrl = input.text.toString().trim()
-                LlmConfig.setCustomBaseUrl(this, newUrl)
-                tvBaseUrlValue.text = LlmConfig.getEffectiveBaseUrl(this, currentPreset)
-            }
-            .setNegativeButton("取消", null)
-            .create()
-
-        showAndStylizeDialog(dialog)
+        showCustomEndpointManager()
     }
 
-    // 3. API 密钥输入
-    private fun showApiKeyDialog() {
+    private fun showCustomEndpointManager() {
         val isNight = isNightMode()
-        val currentKey = LlmConfig.getApiKey(this, currentPreset)
-        val input = EditText(this).apply {
-            hint = "请输入 API 密钥"
-            setText(currentKey)
-            setSelection(text.length)
-            inputType = InputType.TYPE_CLASS_TEXT
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            }
-            setTextColor(if (isNight) Color.parseColor("#EBEBF5") else Color.parseColor("#1F1F1F"))
-            setHintTextColor(if (isNight) Color.parseColor("#636366") else Color.parseColor("#BCBCC0"))
-            setPadding(48, 36, 48, 36)
+        val colorText = if (isNight) Color.parseColor("#EBEBF5") else Color.parseColor("#1F1F1F")
+        val colorHint = if (isNight) Color.parseColor("#98989F") else Color.parseColor("#8E8E93")
+        val colorAccent = if (isNight) Color.parseColor("#38ACFF") else Color.parseColor("#0099FF")
+        val builder = createThemedDialogBuilder()
+        val dialogContext = builder.context
+        val rows = LinearLayout(dialogContext).apply { orientation = LinearLayout.VERTICAL }
+        val list = ScrollView(dialogContext).apply { addView(rows) }
+        fun field(label: String, type: Int) = EditText(dialogContext).apply {
+            hint = label
+            inputType = type
+            setSingleLine()
+            setTextColor(colorText)
+            setHintTextColor(colorHint)
+            minHeight = dp(48)
+        }
+        val nameInput = field("接口名称", InputType.TYPE_CLASS_TEXT)
+        val urlInput = field("接口地址，例如 https://example.com/v1", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val container = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            addView(list)
+            addView(nameInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            addView(urlInput)
+        }
+        val dialog = builder.setTitle("自定义接口").setView(container)
+            .setPositiveButton("添加", null)
+            .setNeutralButton("取消编辑", null)
+            .setNegativeButton("完成", null)
+            .create()
+        var editingId: String? = null
+
+        fun edit(id: String?) {
+            val profile = id?.let { SettingsRepository.getCustomEndpoint(this, it) }
+            editingId = id
+            nameInput.error = null
+            urlInput.error = null
+            nameInput.setText(profile?.name.orEmpty())
+            urlInput.setText(profile?.baseUrl.orEmpty())
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).text = if (id == null) "添加" else "保存"
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility = if (id == null) View.GONE else View.VISIBLE
+            if (id != null) { nameInput.requestFocus(); nameInput.setSelection(nameInput.text.length) }
+            else container.requestFocus()
         }
 
-        val dialog = createThemedDialogBuilder()
-            .setTitle("设置 API 密钥")
-            .setView(input)
-            .setPositiveButton("确定") { _, _ ->
-                val newKey = input.text.toString().trim()
-                LlmConfig.setApiKey(this, currentPreset, newKey)
-                tvApiKeyValue.text = if (newKey.isBlank()) "未配置" else maskApiKey(newKey)
-            }
-            .setNegativeButton("取消", null)
-            .create()
+        fun action(label: String, description: String, onClick: () -> Unit) = TextView(dialogContext).apply {
+            text = label
+            contentDescription = description
+            textSize = 13f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isFocusable = true
+            setTextColor(colorAccent)
+            val attributes = dialogContext.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+            background = attributes.getDrawable(0)
+            attributes.recycle()
+            setOnClickListener { onClick() }
+        }
 
+        fun render() {
+            val config = SettingsRepository.getCustomEndpoints(this)
+            dialog.setTitle("自定义接口（" + config.items.size + " 项）")
+            rows.removeAllViews()
+            list.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(config.items.size.coerceIn(1, 3) * 64))
+            if (config.items.isEmpty()) rows.addView(TextView(dialogContext).apply {
+                text = "暂无接口，在下方直接添加"
+                setTextColor(colorHint)
+                textSize = 14f
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)))
+            config.items.forEach { profile ->
+                val row = LinearLayout(dialogContext).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(RadioButton(dialogContext).apply {
+                    text = profile.name + "\n" + profile.baseUrl
+                    textSize = 13f
+                    setTextColor(colorText)
+                    buttonTintList = ColorStateList.valueOf(colorAccent)
+                    isChecked = profile.id == config.selectedId
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER_VERTICAL
+                    setOnClickListener {
+                        SettingsRepository.selectCustomEndpoint(this@AiSettingsActivity, profile.id)
+                        loadData()
+                        render()
+                    }
+                }, LinearLayout.LayoutParams(0, dp(64), 1f))
+                row.addView(action("编辑", "编辑" + profile.name) { edit(profile.id) }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                row.addView(action("删除", "删除" + profile.name) {
+                    SettingsRepository.removeCustomEndpoint(this, profile.id)
+                    if (editingId == profile.id) edit(null)
+                    loadData()
+                    render()
+                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                rows.addView(row)
+            }
+        }
         showAndStylizeDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener { edit(null) }
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            try {
+                require(nameInput.text.isNotBlank()) { "请输入接口名称" }
+                val id = editingId
+                if (id == null) SettingsRepository.addCustomEndpoint(this, nameInput.text.toString(), urlInput.text.toString())
+                else SettingsRepository.editCustomEndpoint(this, id, nameInput.text.toString(), urlInput.text.toString())
+                loadData()
+                edit(null)
+                render()
+            } catch (error: IllegalArgumentException) {
+                if (nameInput.text.isBlank()) nameInput.error = error.message else urlInput.error = error.message
+            }
+        }
+        edit(null)
+        render()
     }
 
-    /**
-     * 弹出设置视觉理解（图片反推模型）自定义 Base URL 的对话框
-     *
-     * 允许用户指定专用的多模态视觉 API 服务地址（如中转地址、本地 Ollama 或自建 vLLM），
-     * 留空时系统将默认继承主模型当前生效的服务地址。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
+    // 3. Each provider owns a saved key list and one explicit active selection.
+    private fun showApiKeyDialog() {
+        showApiKeyManager(vision = false)
+    }
+
+    private fun keySummary(config: ApiKeyConfig, emptyText: String): String =
+        if (config.keys.isEmpty()) emptyText else "${config.keys.size} 条 · ${maskApiKey(config.activeKey)}"
+
+    private fun readKeyConfig(vision: Boolean, preset: Int, customId: String?): ApiKeyConfig =
+        if (vision) SettingsRepository.getVisionApiKeys(this) else SettingsRepository.getApiKeys(this, preset, customId)
+
+    private fun saveKeyConfig(vision: Boolean, preset: Int, config: ApiKeyConfig, customId: String?) {
+        if (vision) SettingsRepository.setVisionApiKeys(this, config) else SettingsRepository.setApiKeys(this, preset, config, customId)
+        loadData()
+    }
+
+    private fun showApiKeyManager(vision: Boolean, preset: Int = currentPreset) {
+        val customId = if (!vision && preset == PresetRegistry.CUSTOM) SettingsRepository.getSelectedCustomEndpointId(this) else null
+        if (!vision && preset == PresetRegistry.CUSTOM && customId == null) {
+            showCustomEndpointManager()
+            return
+        }
+        val isNight = isNightMode()
+        val colorText = if (isNight) Color.parseColor("#EBEBF5") else Color.parseColor("#1F1F1F")
+        val colorHint = if (isNight) Color.parseColor("#98989F") else Color.parseColor("#8E8E93")
+        val colorAccent = if (isNight) Color.parseColor("#38ACFF") else Color.parseColor("#0099FF")
+        val title = if (vision) "视觉 API 密钥" else "API 密钥"
+        val builder = createThemedDialogBuilder()
+        val dialogContext = builder.context
+        val rows = LinearLayout(dialogContext).apply { orientation = LinearLayout.VERTICAL }
+        val list = ScrollView(dialogContext).apply {
+            isFillViewport = false
+            addView(rows)
+        }
+        val input = EditText(dialogContext).apply {
+            hint = "每次添加一条完整密钥"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setTextColor(colorText)
+            setHintTextColor(colorHint)
+            minHeight = dp(48)
+        }
+        val container = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            addView(list)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        val dialog = builder.setTitle(title)
+            .setView(container)
+            .setPositiveButton("添加", null)
+            .setNeutralButton("取消编辑", null)
+            .setNegativeButton("完成", null)
+            .create()
+        var editingKey: String? = null
+
+        fun edit(key: String?) {
+            editingKey = key
+            input.error = null
+            input.setText(key.orEmpty())
+            input.hint = if (key == null) "每次添加一条完整密钥" else "修改这条密钥"
+            input.setSelection(input.text.length)
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).text = if (key == null) "添加" else "保存"
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).visibility = if (key == null) View.GONE else View.VISIBLE
+            if (key != null) input.requestFocus() else container.requestFocus()
+        }
+
+        fun action(label: String, description: String, onClick: () -> Unit): TextView = TextView(dialogContext).apply {
+            text = label
+            contentDescription = description
+            textSize = 13f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isFocusable = true
+            setTextColor(colorAccent)
+            val attributes = dialogContext.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
+            background = attributes.getDrawable(0)
+            attributes.recycle()
+            setOnClickListener { onClick() }
+        }
+
+        fun renderKeys() {
+            val config = readKeyConfig(vision, preset, customId)
+            dialog.setTitle(title + "（" + config.keys.size + " 条）")
+            rows.removeAllViews()
+            list.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(config.keys.size.coerceIn(1, 4) * 48))
+            if (config.keys.isEmpty()) {
+                rows.addView(TextView(dialogContext).apply {
+                    text = if (vision) "暂无独立密钥，继承主接口密钥" else "暂无密钥，在下方直接添加"
+                    setTextColor(colorHint)
+                    gravity = Gravity.CENTER
+                    textSize = 14f
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+            }
+            config.keys.forEachIndexed { index, key ->
+                val name = "密钥 " + (index + 1)
+                val row = LinearLayout(dialogContext).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(RadioButton(dialogContext).apply {
+                    text = name + " · " + maskApiKey(key)
+                    textSize = 13f
+                    setTextColor(colorText)
+                    buttonTintList = ColorStateList.valueOf(colorAccent)
+                    isChecked = index == config.selectedIndex
+                    setSingleLine()
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER_VERTICAL
+                    setOnClickListener {
+                        val current = readKeyConfig(vision, preset, customId)
+                        val selected = current.keys.indexOf(key)
+                        if (selected >= 0) saveKeyConfig(vision, preset, current.select(selected), customId)
+                        renderKeys()
+                    }
+                }, LinearLayout.LayoutParams(0, dp(48), 1f))
+                row.addView(action("编辑", "编辑" + name) { edit(key) }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                row.addView(action("删除", "删除" + name) {
+                    val current = readKeyConfig(vision, preset, customId)
+                    val selected = current.keys.indexOf(key)
+                    if (selected >= 0) saveKeyConfig(vision, preset, current.remove(selected), customId)
+                    if (editingKey == key) edit(null)
+                    renderKeys()
+                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                rows.addView(row)
+            }
+        }
+
+        showAndStylizeDialog(dialog)
+        dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener { edit(null) }
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            try {
+                val current = readKeyConfig(vision, preset, customId)
+                val original = editingKey
+                val updated = if (original == null) current.add(input.text.toString())
+                    else current.update(current.keys.indexOf(original), input.text.toString())
+                saveKeyConfig(vision, preset, updated, customId)
+                edit(null)
+                renderKeys()
+            } catch (error: IllegalArgumentException) {
+                input.error = error.message
+            }
+        }
+        edit(null)
+        renderKeys()
+    }
+
     private fun showVisionBaseUrlDialog() {
         val isNight = isNightMode()
-        val currentUrl = LlmConfig.getVisionBaseUrl(this)
+        val currentUrl = SettingsRepository.getVisionBaseUrl(this)
         val input = EditText(this).apply {
             hint = "留空则继承主接口地址"
             setText(currentUrl)
@@ -916,7 +990,7 @@ class AiSettingsActivity : Activity() {
             .setView(input)
             .setPositiveButton("确定") { _, _ ->
                 val newUrl = input.text.toString().trim()
-                LlmConfig.setVisionBaseUrl(this, newUrl)
+                SettingsRepository.setVisionBaseUrl(this, newUrl)
                 tvVisionBaseUrlValue.text = if (newUrl.isBlank()) "继承主接口地址" else newUrl
             }
             .setNegativeButton("取消", null)
@@ -925,70 +999,13 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出设置视觉理解专用 API 密钥的对话框
-     *
-     * 允许用户为专用图片反推接口配置独立的身份验证 Token，
-     * 留空时系统将默认继承主模型当前配置的 API 密钥。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
     private fun showVisionApiKeyDialog() {
-        val isNight = isNightMode()
-        val currentKey = LlmConfig.getVisionApiKey(this)
-        val input = EditText(this).apply {
-            hint = "留空则继承主接口密钥"
-            setText(currentKey)
-            setSelection(text.length)
-            inputType = InputType.TYPE_CLASS_TEXT
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            }
-            setTextColor(if (isNight) Color.parseColor("#EBEBF5") else Color.parseColor("#1F1F1F"))
-            setHintTextColor(if (isNight) Color.parseColor("#636366") else Color.parseColor("#BCBCC0"))
-            setPadding(48, 36, 48, 36)
-        }
-
-        val dialog = createThemedDialogBuilder()
-            .setTitle("视觉 API 密钥")
-            .setMessage("指定独立的视觉 API 密钥。若留空，则自动继承主接口密钥。")
-            .setView(input)
-            .setPositiveButton("确定") { _, _ ->
-                val newKey = input.text.toString().trim()
-                LlmConfig.setVisionApiKey(this, newKey)
-                tvVisionApiKeyValue.text = if (newKey.isBlank()) "继承主接口密钥" else maskApiKey(newKey)
-            }
-            .setNegativeButton("取消", null)
-            .create()
-
-        showAndStylizeDialog(dialog)
+        showApiKeyManager(vision = true)
     }
 
-    /**
-     * 弹出设置视觉理解模型名称的对话框
-     *
-     * 允许用户为专用图片反推接口指定独立的多模态模型名称，
-     * 留空时系统将默认继承当前主模型配置的模型标识。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
     private fun showVisionModelDialog() {
         val isNight = isNightMode()
-        val currentModel = LlmConfig.getVisionModel(this)
+        val currentModel = SettingsRepository.getVisionModel(this)
         val input = EditText(this).apply {
             hint = "留空则继承主接口模型"
             setText(currentModel)
@@ -1005,7 +1022,7 @@ class AiSettingsActivity : Activity() {
             .setView(input)
             .setPositiveButton("确定") { _, _ ->
                 val newModel = input.text.toString().trim()
-                LlmConfig.setVisionModel(this, newModel)
+                SettingsRepository.setVisionModel(this, newModel)
                 tvVisionModelValue.text = if (newModel.isBlank()) "继承主接口模型" else newModel
             }
             .setNegativeButton("取消", null)
@@ -1014,23 +1031,29 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    // 4. 模型选择与拉取 (底部抽屉：内置静默拉取在线模型、实时搜索与自定义模型输入)
+    // 4. 模型选择与拉取 (底部抽屉：明确显示服务端拉取结果、实时搜索与自定义模型输入)
     private fun showModelPicker() {
-        AiModelPicker.show(this, currentPreset) { selectedModel ->
-            tvModelValue.text = selectedModel
+        if (currentPreset == PresetRegistry.CUSTOM && SettingsRepository.getSelectedCustomEndpointId(this) == null) {
+            showCustomEndpointManager()
+            return
         }
+        AiModelPicker.show(this, currentPreset) { loadData() }
     }
 
     // 5. 测试链接
     private fun testApiConnection() {
-        val apiKey = LlmConfig.getApiKey(this, currentPreset)
+        val apiKey = SettingsRepository.getApiKey(this, currentPreset)
         if (apiKey.isBlank()) {
             Toast.makeText(this, "请先填写 API 密钥", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val baseUrl = LlmConfig.getEffectiveBaseUrl(this, currentPreset)
-        val model = LlmConfig.getModel(this, currentPreset)
+        val endpoint = try {
+            SettingsRepository.getEndpoint(this, currentPreset)
+        } catch (error: IllegalArgumentException) {
+            Toast.makeText(this, error.message, Toast.LENGTH_LONG).show()
+            return
+        }
 
         pbTest.visibility = View.VISIBLE
         tvTestStatus.text = "正在检测..."
@@ -1038,7 +1061,7 @@ class AiSettingsActivity : Activity() {
 
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                OpenAICompatClient.testChatCompletions(baseUrl, apiKey, model)
+                ModelCatalog.testChatCompletions(endpoint)
             }
             pbTest.visibility = View.GONE
 
@@ -1067,8 +1090,8 @@ class AiSettingsActivity : Activity() {
         val colorTextSecondary = if (isNight) Color.parseColor("#8E8E93") else Color.parseColor("#8E8E93")
         val colorAccent = if (isNight) Color.parseColor("#38ACFF") else Color.parseColor("#0099FF")
 
-        val currentRole = LlmConfig.getSelectedRole(this)
-        val allRoles = LlmConfig.getAllRoles(this)
+        val currentRole = SettingsRepository.getSelectedRole(this)
+        val allRoles = SettingsRepository.getAllRoles(this)
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1127,7 +1150,7 @@ class AiSettingsActivity : Activity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    LlmConfig.setSelectedRoleId(this@AiSettingsActivity, role.id)
+                    SettingsRepository.setSelectedRoleId(this@AiSettingsActivity, role.id)
                     tvRoleValue.text = role.name
                     dialogRef?.dismiss()
                     Toast.makeText(this@AiSettingsActivity, "已切换为角色: ${role.name}", Toast.LENGTH_SHORT).show()
@@ -1273,8 +1296,8 @@ class AiSettingsActivity : Activity() {
                     prompt = prompt,
                     isBuiltIn = false
                 )
-                LlmConfig.saveCustomRole(this, newRole)
-                LlmConfig.setSelectedRoleId(this, newRole.id)
+                SettingsRepository.saveCustomRole(this, newRole)
+                SettingsRepository.setSelectedRoleId(this, newRole.id)
                 tvRoleValue.text = newRole.name
                 Toast.makeText(this, "已保存角色: $name", Toast.LENGTH_SHORT).show()
             }
@@ -1289,8 +1312,8 @@ class AiSettingsActivity : Activity() {
             .setTitle("删除角色")
             .setMessage("确定要删除角色「${role.name}」吗？此操作无法撤销。")
             .setPositiveButton("删除") { _, _ ->
-                LlmConfig.deleteCustomRole(this, role.id)
-                val current = LlmConfig.getSelectedRole(this)
+                SettingsRepository.deleteCustomRole(this, role.id)
+                val current = SettingsRepository.getSelectedRole(this)
                 tvRoleValue.text = current.name
                 Toast.makeText(this, "已删除角色「${role.name}」", Toast.LENGTH_SHORT).show()
                 showRoleSelectorDialog()
@@ -1307,19 +1330,19 @@ class AiSettingsActivity : Activity() {
     private fun showReasoningPicker() {
         val items = arrayOf<CharSequence>("关闭", "低", "中", "高")
         val efforts = intArrayOf(
-            LlmConfig.REASONING_OFF,
-            LlmConfig.REASONING_LOW,
-            LlmConfig.REASONING_MEDIUM,
-            LlmConfig.REASONING_HIGH
+            SettingsRepository.REASONING_OFF,
+            SettingsRepository.REASONING_LOW,
+            SettingsRepository.REASONING_MEDIUM,
+            SettingsRepository.REASONING_HIGH
         )
-        val currentEffort = LlmConfig.getReasoningEffort(this)
+        val currentEffort = SettingsRepository.getReasoningEffort(this)
         val checkedIndex = efforts.indexOf(currentEffort).coerceAtLeast(0)
 
         val dialog = createThemedDialogBuilder()
             .setTitle("推理")
             .setSingleChoiceItems(items, checkedIndex, DialogInterface.OnClickListener { d, which ->
                 val newEffort = efforts[which]
-                LlmConfig.setReasoningEffort(this, newEffort)
+                SettingsRepository.setReasoningEffort(this, newEffort)
                 tvReasoningValue.text = items[which]
                 d.dismiss()
             })
@@ -1329,23 +1352,8 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出上下文条数精确数值输入对话框
-     *
-     * 允许用户直接键盘输入 0~1000 范围内的数字，避免在 1000 档高精度滑动条上难以对齐目标数值。
-     * 输入校验通过后同步更新配置存储、界面文本展示及 SeekBar 滑动条进度。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
     private fun showContextCountInputDialog() {
-        val currentCount = LlmConfig.getContextCount(this)
+        val currentCount = SettingsRepository.getContextCount(this)
         val etInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(currentCount.toString())
@@ -1374,7 +1382,7 @@ class AiSettingsActivity : Activity() {
                     Toast.makeText(this, "请输入 0~1000 范围内的有效整数", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                LlmConfig.setContextCount(this, count)
+                SettingsRepository.setContextCount(this, count)
                 sbContextCount.progress = count
                 tvContextCountValue.text = if (count == 0) "已关闭" else "$count 条"
                 Toast.makeText(this, "上下文条数已更新为 $count 条", Toast.LENGTH_SHORT).show()
@@ -1385,21 +1393,6 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出智能上下文压缩触发阈值选择对话框
-     *
-     * 提供常见字数阈值档位（1000、2000、4000、8000、15000 字符）及自定义输入入口，
-     * 当未压缩的历史消息总字符数达到所选阈值时，自动触发异步摘要提取与历史归档。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
     private fun showCompressThresholdPicker() {
         val options = arrayOf<CharSequence>(
             "1000 字符",
@@ -1410,7 +1403,7 @@ class AiSettingsActivity : Activity() {
             "自定义"
         )
         val values = intArrayOf(1000, 2000, 4000, 8000, 15000, -1)
-        val currentThreshold = LlmConfig.getContextCompressThreshold(this)
+        val currentThreshold = SettingsRepository.getContextCompressThreshold(this)
         val selectedIdx = values.indexOf(currentThreshold).let { if (it >= 0) it else 5 }
 
         val dialog = createThemedDialogBuilder()
@@ -1421,7 +1414,7 @@ class AiSettingsActivity : Activity() {
                 if (targetValue == -1) {
                     showCustomCompressThresholdDialog()
                 } else {
-                    LlmConfig.setContextCompressThreshold(this, targetValue)
+                    SettingsRepository.setContextCompressThreshold(this, targetValue)
                     tvCompressThresholdValue.text = "$targetValue 字符"
                 }
             }
@@ -1431,22 +1424,8 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出自定义压缩触发阈值输入对话框
-     *
-     * 允许用户输入任意 500~100000 之间的字符阈值。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:showCompressThresholdPicker`
-     */
     private fun showCustomCompressThresholdDialog() {
-        val currentVal = LlmConfig.getContextCompressThreshold(this)
+        val currentVal = SettingsRepository.getContextCompressThreshold(this)
         val etInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(currentVal.toString())
@@ -1454,7 +1433,7 @@ class AiSettingsActivity : Activity() {
             val isNight = isNightMode()
             setTextColor(if (isNight) Color.parseColor("#EBEBF5") else Color.parseColor("#1A1A1A"))
             setHintTextColor(if (isNight) Color.parseColor("#636366") else Color.parseColor("#C7C7CC"))
-            hint = "500~100000"
+            hint = "500~30000"
         }
 
         val container = FrameLayout(this).apply {
@@ -1466,15 +1445,15 @@ class AiSettingsActivity : Activity() {
 
         val dialog = createThemedDialogBuilder()
             .setTitle("自定义压缩阈值")
-            .setMessage("请输入未压缩历史触发自动提炼的字符数阈值（500 ~ 100000）：")
+            .setMessage("请输入未压缩历史触发自动提炼的字符数阈值（500 ~ 30000）：")
             .setView(container)
             .setPositiveButton("确定") { _, _ ->
                 val v = etInput.text.toString().trim().toIntOrNull()
-                if (v == null || v !in 500..100000) {
-                    Toast.makeText(this, "请输入 500~100000 之间的有效数字", Toast.LENGTH_SHORT).show()
+                if (v == null || v !in 500..30000) {
+                    Toast.makeText(this, "请输入 500~30000 之间的有效数字", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                LlmConfig.setContextCompressThreshold(this, v)
+                SettingsRepository.setContextCompressThreshold(this, v)
                 tvCompressThresholdValue.text = "$v 字符"
             }
             .setNegativeButton("取消", null)
@@ -1483,31 +1462,17 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出压缩保留最新轮数选择对话框
-     *
-     * 选择在触发智能压缩时保留多少轮最新近的真实对白（不参与浓缩，原样呈递给大模型）。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
     private fun showCompressKeepTurnsPicker() {
         val options = arrayOf<CharSequence>("2 轮", "3 轮", "5 轮", "8 轮", "10 轮", "15 轮")
         val values = intArrayOf(2, 3, 5, 8, 10, 15)
-        val currentTurns = LlmConfig.getContextCompressKeepTurns(this)
+        val currentTurns = SettingsRepository.getContextCompressKeepTurns(this)
         val selectedIdx = values.indexOf(currentTurns).let { if (it >= 0) it else 2 }
 
         val dialog = createThemedDialogBuilder()
             .setTitle("选择压缩保留最新轮数")
             .setSingleChoiceItems(options, selectedIdx) { d, which ->
                 val turns = values[which]
-                LlmConfig.setContextCompressKeepTurns(this, turns)
+                SettingsRepository.setContextCompressKeepTurns(this, turns)
                 tvCompressKeepTurnsValue.text = "$turns 轮"
                 d.dismiss()
             }
@@ -1517,21 +1482,6 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出已存储会话记忆管理对话框
-     *
-     * 从 SQLite 数据库中异步查询群聊与私聊的所有会话记忆记录，
-     * 呈现包含会话标题、类型、更新时间及记忆规模的列表，支持单条点击查看/删除与一键清空全部。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:bindViews`
-     */
     private fun showSessionManagerDialog() {
         scope.launch {
             val sessions = withContext(Dispatchers.IO) {
@@ -1541,7 +1491,7 @@ class AiSettingsActivity : Activity() {
             if (sessions.isEmpty()) {
                 val emptyDialog = createThemedDialogBuilder()
                     .setTitle("会话记忆管理")
-                    .setMessage("当前数据库中暂无任何已持久化的会话记忆数据。\n当在群聊或私聊中使用 AI 生成并发送回复后，系统将自动建立并累积对应会话的记忆。")
+                    .setMessage("暂无会话资料。QAI 在 QQ 消息服务就绪后持续保存可获取的消息；用户确认发送的回复另行记录。")
                     .setPositiveButton("知道了", null)
                     .create()
                 showAndStylizeDialog(emptyDialog)
@@ -1551,7 +1501,7 @@ class AiSettingsActivity : Activity() {
             val items = sessions.map { sessionItem ->
                 val typeTag = if (sessionItem.sessionType == SessionMemoryManager.SCENE_GROUP) "[群聊]" else "[私聊]"
                 val summaryInfo = if (sessionItem.summary.isBlank()) "无长期提要" else "提要: ${sessionItem.summary.length}字"
-                "$typeTag ${sessionItem.sessionTitle}\n$summaryInfo | 历史: ${sessionItem.turnCount}轮"
+                "$typeTag ${sessionItem.sessionTitle}\n$summaryInfo | 已观察: ${sessionItem.observedMessages}条 | 已确认回复: ${sessionItem.turnCount}轮"
             }.toTypedArray<CharSequence>()
 
             val dialog = createThemedDialogBuilder()
@@ -1577,20 +1527,6 @@ class AiSettingsActivity : Activity() {
         }
     }
 
-    /**
-     * 弹出指定会话记忆的详细信息展示与管理对话框
-     *
-     * 展示会话标识、标题、长期记忆事实提要及最近历史对白概览，并提供单条会话清除功能。
-     *
-     * Args:
-     *     session (SessionMemory): 当前选中的会话记忆实体对象。
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:showSessionManagerDialog`
-     */
     private fun showSessionDetailDialog(session: SessionMemory) {
         val typeStr = if (session.sessionType == SessionMemoryManager.SCENE_GROUP) "群聊" else "私聊"
         val summaryContent = if (session.summary.isBlank()) "(暂无浓缩长期记忆提要)" else session.summary
@@ -1604,6 +1540,7 @@ class AiSettingsActivity : Activity() {
 
         val message = "【会话标识】${session.sessionId}\n" +
                 "【会话名称】${session.sessionTitle} ($typeStr)\n\n" +
+                "【会话资料覆盖】已观察 ${session.observedMessages} 条消息，并非完整聊天档案\n\n" +
                 "【长期事实记忆提要】\n$summaryContent\n\n" +
                 "【最近对白记录 (共${session.turns.size}轮)】\n$historyOverview"
 
@@ -1627,24 +1564,10 @@ class AiSettingsActivity : Activity() {
         showAndStylizeDialog(dialog)
     }
 
-    /**
-     * 弹出清空全部会话记忆的二次确认对话框
-     *
-     * 防范用户误触，确认后清空 SQLite 数据库中的全部会话记忆与对话历史。
-     *
-     * Args:
-     *     无
-     *
-     * Returns:
-     *     Unit
-     *
-     * Callers:
-     *     - `AiSettingsActivity:showSessionManagerDialog`
-     */
     private fun showClearAllSessionsConfirmDialog() {
         val dialog = createThemedDialogBuilder()
             .setTitle("清空全部记忆")
-            .setMessage("确定要清空所有群聊与私聊的长期记忆与对话历史数据吗？\n此操作将重置全部已沉淀的记忆提要且不可恢复。")
+            .setMessage("确定清空所有会话的已观察消息、图片资料、图片描述、会话理解及已确认回复记忆吗？\n此操作不可恢复。之后 QQ 新收到的消息会继续建立资料。")
             .setPositiveButton("确认清空") { _, _ ->
                 scope.launch {
                     withContext(Dispatchers.IO) {

@@ -17,17 +17,23 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.meiyongai.qai.R
-import io.github.meiyongai.qai.llm.config.LlmConfig
-import io.github.meiyongai.qai.llm.net.OpenAICompatClient
-import io.github.meiyongai.qai.llm.preset.PresetRegistry
+import io.github.meiyongai.qai.data.settings.SettingsRepository
+import io.github.meiyongai.qai.data.network.ModelCatalog
+import io.github.meiyongai.qai.data.settings.PresetRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +50,8 @@ class AiModelPicker private constructor(
 ) : Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar) {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private val currentModel: String = LlmConfig.getModel(activity, preset)
+    private val customEndpointId = if (preset == PresetRegistry.CUSTOM) SettingsRepository.getSelectedCustomEndpointId(activity) else null
+    private val currentModel: String = SettingsRepository.getModel(activity, preset, customEndpointId)
 
     private val allModels = ArrayList<String>()
     private val filteredModels = ArrayList<String>()
@@ -79,28 +86,27 @@ class AiModelPicker private constructor(
 
     init {
         val isNight = isNightMode()
-        val colorSheetBg = if (isNight) Color.parseColor("#242424") else Color.parseColor("#FFFFFF")
         window?.apply {
             setGravity(Gravity.BOTTOM)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setDimAmount(0f)
             setWindowAnimations(0)
+            addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION or WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            WindowCompat.setDecorFitsSystemWindows(this, false)
+            statusBarColor = Color.TRANSPARENT
+            navigationBarColor = Color.TRANSPARENT
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                navigationBarColor = colorSheetBg
-                var flags = decorView.systemUiVisibility
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    flags = if (!isNight) {
-                        flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-                    } else {
-                        flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
-                    }
-                }
-                decorView.systemUiVisibility = flags
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    isNavigationBarContrastEnforced = false
-                }
+            WindowInsetsControllerCompat(this, decorView).apply {
+                isAppearanceLightStatusBars = WindowInsetsControllerCompat(
+                    activity.window, activity.window.decorView).isAppearanceLightStatusBars
+                isAppearanceLightNavigationBars = !isNight
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                isStatusBarContrastEnforced = false
+                isNavigationBarContrastEnforced = false
             }
         }
         setCanceledOnTouchOutside(true)
@@ -121,6 +127,8 @@ class AiModelPicker private constructor(
      */
     override fun show() {
         super.show()
+        window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        ViewCompat.requestApplyInsets(sheetLayout)
         sheetLayout.visibility = View.INVISIBLE
         sheetLayout.post {
             val startY = if (sheetLayout.height > 0) sheetLayout.height.toFloat() else dp(500).toFloat()
@@ -260,6 +268,12 @@ class AiModelPicker private constructor(
             isClickable = true
         }
         rootContainer.addView(sheetLayout)
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            // The sheet paints behind navigation; only its content needs the safe-area padding.
+            sheetLayout.setPadding(bars.left, dp(12), bars.right, dp(16) + bars.bottom)
+            insets
+        }
 
         // 顶栏拖动把手
         val handleBar = View(activity).apply {
@@ -354,7 +368,7 @@ class AiModelPicker private constructor(
         listContainer.addView(emptyView)
         sheetLayout.addView(listContainer)
 
-        // 加载初始列表并触发静默拉取
+        // 加载缓存列表并显式拉取当前服务端列表
         initModelsAndFetch()
 
         return rootContainer
@@ -374,30 +388,37 @@ class AiModelPicker private constructor(
         val defaultModel = PresetRegistry.getDefaultModel(preset)
         if (currentModel.isNotBlank()) candidate.add(currentModel)
         if (defaultModel.isNotBlank()) candidate.add(defaultModel)
-        candidate.addAll(LlmConfig.getCachedModels(activity, preset))
+        candidate.addAll(SettingsRepository.getCachedModels(activity, preset, customEndpointId))
 
         allModels.clear()
         allModels.addAll(candidate)
         applyFilter()
 
-        // 异步向服务商静默拉取最新在线模型
-        val baseUrl = LlmConfig.getEffectiveBaseUrl(activity, preset)
-        val apiKey = LlmConfig.getFirstApiKey(activity, preset)
+        // 异步向服务商拉取最新在线模型；失败时明确提示，不伪装成成功。
+        val apiKey = SettingsRepository.getApiKey(activity, preset, customEndpointId)
 
         if (apiKey.isBlank()) {
             progressBar.visibility = View.GONE
+            Toast.makeText(activity, "未配置 API Key，无法拉取模型列表", Toast.LENGTH_LONG).show()
             return
         }
 
+        val endpoint = try {
+            SettingsRepository.getModelCatalogEndpoint(activity, preset, customEndpointId)
+        } catch (error: IllegalArgumentException) {
+            progressBar.visibility = View.GONE
+            Toast.makeText(activity, error.message, Toast.LENGTH_LONG).show()
+            return
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                OpenAICompatClient.fetchModels(baseUrl, apiKey)
+                ModelCatalog.fetchModels(endpoint)
             }
             progressBar.visibility = View.GONE
 
             if (result.isSuccess && !result.data.isNullOrEmpty()) {
                 val fetched = result.data
-                LlmConfig.setCachedModels(activity, preset, fetched)
+                SettingsRepository.setCachedModels(activity, preset, fetched, customEndpointId, endpoint.baseUrl)
 
                 val updatedSet = LinkedHashSet<String>()
                 if (currentModel.isNotBlank()) updatedSet.add(currentModel)
@@ -407,6 +428,8 @@ class AiModelPicker private constructor(
                 allModels.clear()
                 allModels.addAll(updatedSet)
                 applyFilter()
+            } else {
+                Toast.makeText(activity, "模型列表拉取失败：${result.error ?: "服务商未返回模型"}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -545,9 +568,13 @@ class AiModelPicker private constructor(
             }
 
             holder.itemView.setOnClickListener {
-                LlmConfig.setModel(activity, preset, modelId)
-                onPick(modelId)
-                dismiss()
+                try {
+                    SettingsRepository.setModel(activity, preset, modelId, customEndpointId)
+                    onPick(modelId)
+                    dismiss()
+                } catch (error: IllegalArgumentException) {
+                    Toast.makeText(activity, error.message, Toast.LENGTH_LONG).show()
+                }
             }
         }
 

@@ -92,7 +92,7 @@
                     android:id="@+id/div1"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 2. 接口地址 -->
@@ -146,7 +146,7 @@
                     android:id="@+id/div2"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 3. API 密钥 -->
@@ -200,7 +200,7 @@
                     android:id="@+id/div3"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 4. 模型 -->
@@ -254,7 +254,7 @@
                     android:id="@+id/div4"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 5. 推理 -->
@@ -306,7 +306,7 @@
                     android:id="@+id/div5"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 6. 测试链接 -->
@@ -435,7 +435,7 @@
                     android:id="@+id/divRoleTemp"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 2. 温度（内嵌式滑动调节） -->
@@ -557,7 +557,7 @@
                     android:id="@+id/divContext1"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 排除项子项容器 -->
@@ -603,7 +603,7 @@
                         android:id="@+id/divContext2"
                         android:layout_width="match_parent"
                         android:layout_height="0.5dp"
-                        android:layout_marginStart="16dp"
+                        android:layout_marginHorizontal="16dp"
                         android:background="#14000000" />
 
                     <!-- 排除表情 -->
@@ -642,7 +642,7 @@
                         android:id="@+id/divContext3"
                         android:layout_width="match_parent"
                         android:layout_height="0.5dp"
-                        android:layout_marginStart="16dp"
+                        android:layout_marginHorizontal="16dp"
                         android:background="#14000000" />
 
                     <!-- 排除卡片 -->
@@ -681,7 +681,7 @@
                         android:id="@+id/divContext4"
                         android:layout_width="match_parent"
                         android:layout_height="0.5dp"
-                        android:layout_marginStart="16dp"
+                        android:layout_marginHorizontal="16dp"
                         android:background="#14000000" />
 
                     <!-- 排除语音 -->
@@ -777,7 +777,7 @@
                     android:id="@+id/divSend1"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 2. 多项候选回复 -->
@@ -810,7 +810,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="生成多条不同侧重点与风格的候选回复供选择"
+                            android:text="一次生成不同角度的可选回复，条数由 AI 结合消息决定"
                             android:textColor="#8E8E93"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -883,7 +883,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="群聊与私聊独立记忆，每次回复自动累积对话"
+                            android:text="仅记录 QAI 确认发送的问答，按会话检索并去重"
                             android:textColor="#8E8E93"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -905,7 +905,7 @@
                     android:id="@+id/divMemory1"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 2. 智能上下文压缩开关 -->
@@ -939,7 +939,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="达到阈值后自动提炼事实提要并归档早期历史"
+                            android:text="提炼已保存的 QAI 问答，不压缩全部 QQ 聊天"
                             android:textColor="#8E8E93"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -961,7 +961,7 @@
                     android:id="@+id/divMemory2"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 3. 压缩触发阈值 -->
@@ -998,7 +998,7 @@
                     android:id="@+id/divMemory3"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 4. 压缩保留最新轮数 -->
@@ -1035,7 +1035,7 @@
                     android:id="@+id/divMemory4"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 5. 会话记忆数据管理 -->
@@ -1145,7 +1145,7 @@
                     android:id="@+id/divVision1"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 2. 视觉接口地址 -->
@@ -1199,7 +1199,7 @@
                     android:id="@+id/divVision2"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 3. 视觉 API 密钥 -->
@@ -1253,7 +1253,7 @@
                     android:id="@+id/divVision3"
                     android:layout_width="match_parent"
                     android:layout_height="0.5dp"
-                    android:layout_marginStart="16dp"
+                    android:layout_marginHorizontal="16dp"
                     android:background="#14000000" />
 
                 <!-- 4. 视觉模型 -->
